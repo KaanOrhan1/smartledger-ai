@@ -7,7 +7,7 @@ from enum import Enum
 from sqlalchemy import desc, func, select
 from sqlalchemy.orm import Session
 
-from app.models import Transaction, User
+from app.models import Income, Transaction, User
 
 
 class MessageIntent(str, Enum):
@@ -24,6 +24,7 @@ class SpendingQuestionType(str, Enum):
     TOP_MERCHANTS = "top_merchants"
     COMPARE_MONTHS = "compare_months"
     MONEY_FLOW = "money_flow"
+    AFFORDABILITY = "affordability"
     LAST_10 = "last_10"
 
 
@@ -33,6 +34,8 @@ class SpendingQuestion:
     period: str | None = None
     merchant: str | None = None
     category: str | None = None
+    amount: Decimal | None = None
+    item: str | None = None
 
 
 class QueryDetector:
@@ -61,6 +64,10 @@ class QueryDetector:
             return None
         if not self._looks_like_spending_question(lowered):
             return None
+
+        affordability = self._affordability_from_text(text)
+        if affordability:
+            return affordability
 
         if re.search(r"\b(last|show)\b.*\b(10|ten)\b.*\bexpenses?\b", lowered):
             return SpendingQuestion(SpendingQuestionType.LAST_10)
@@ -101,6 +108,7 @@ class QueryDetector:
             or lowered.startswith("what are")
             or lowered.startswith("compare")
             or lowered.startswith("where")
+            or lowered.startswith("can i afford")
             or lowered.startswith("show ")
             or lowered.startswith("show my")
         )
@@ -127,6 +135,19 @@ class QueryDetector:
                 return category
         return None
 
+    def _affordability_from_text(self, text: str) -> SpendingQuestion | None:
+        match = re.search(
+            r"\bcan\s+i\s+afford\s+(?:a|an)?\s*(?:\u00a3|gbp\s*)?(?P<amount>\d+(?:[.,]\d{1,2})?)\s*(?P<item>[A-Za-z0-9&' .-]+)?",
+            text,
+            re.IGNORECASE,
+        )
+        if not match:
+            return None
+        amount = Decimal(match.group("amount").replace(",", ".")).quantize(Decimal("0.01"))
+        item = (match.group("item") or "purchase").strip(" .-?") or "purchase"
+        item = re.sub(r"\s+this\s+month$", "", item, flags=re.IGNORECASE).strip() or "purchase"
+        return SpendingQuestion(SpendingQuestionType.AFFORDABILITY, amount=amount, item=item)
+
 
 class SpendingCopilot:
     def answer(self, db: Session, user: User, question: SpendingQuestion, reference_time: datetime | None = None) -> str:
@@ -139,6 +160,8 @@ class SpendingCopilot:
             return self.compare_this_month_vs_last_month(db, user, now)
         if question.question_type == SpendingQuestionType.MONEY_FLOW:
             return self.money_flow(db, user, question.period or "month", now)
+        if question.question_type == SpendingQuestionType.AFFORDABILITY:
+            return self.affordability(db, user, question.amount or Decimal("0.00"), question.item or "purchase", now)
         if question.question_type == SpendingQuestionType.BIGGEST_CATEGORY:
             return self._biggest_category(db, user, question.period or "month", now)
         if question.question_type == SpendingQuestionType.MERCHANT:
@@ -244,6 +267,50 @@ class SpendingCopilot:
             return f"No spending found this {period}."
         lines = [f"{category}: {self._money(total)}" for category, total in rows]
         return f"Where your money went this {period}:\n" + "\n".join(lines)
+
+    def affordability(self, db: Session, user: User, purchase_amount: Decimal, item: str, now: datetime) -> str:
+        income_average = self._monthly_average(db, user, Income.amount, Income.occurred_at, Income)
+        spending_average = self._monthly_average(db, user, Transaction.amount, Transaction.occurred_at, Transaction)
+
+        if income_average is None and spending_average is None:
+            return "I need logged income and spending history before I can assess affordability."
+        if income_average is None:
+            return "I need logged income before I can assess affordability."
+        if spending_average is None:
+            return "I need spending history before I can assess affordability."
+
+        monthly_buffer = income_average - spending_average
+        item_label = item or "purchase"
+        if monthly_buffer >= purchase_amount:
+            assessment = "appears affordable"
+        elif monthly_buffer > 0:
+            assessment = "may be tight"
+        else:
+            assessment = "does not look affordable"
+
+        buffer_note = "but would reduce your monthly buffer significantly" if purchase_amount > monthly_buffer * Decimal("0.5") else "within your usual monthly buffer"
+        return (
+            f"Based on your logged income ({self._money(income_average)}/month) and average spending "
+            f"({self._money(spending_average)}/month), a {self._money(purchase_amount)} {item_label} "
+            f"{assessment}, {buffer_note}."
+        )
+
+    def _monthly_average(self, db: Session, user: User, amount_column, occurred_at_column, model) -> Decimal | None:
+        rows = db.execute(
+            select(amount_column, occurred_at_column).where(model.user_id == user.id)
+        ).all()
+        if not rows:
+            return None
+
+        totals_by_month: dict[tuple[int, int], Decimal] = {}
+        for amount, occurred_at in rows:
+            month_key = (occurred_at.year, occurred_at.month)
+            totals_by_month[month_key] = totals_by_month.get(month_key, Decimal("0.00")) + Decimal(amount)
+
+        if not totals_by_month:
+            return None
+        total = sum(totals_by_month.values(), Decimal("0.00"))
+        return (total / Decimal(len(totals_by_month))).quantize(Decimal("0.01"))
 
     def _last_10_expenses(self, db: Session, user: User) -> str:
         transactions = db.scalars(

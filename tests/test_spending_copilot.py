@@ -3,7 +3,7 @@ from decimal import Decimal
 
 from sqlalchemy.orm import Session
 
-from app.models import Transaction, User
+from app.models import Income, Transaction, User
 from app.services.spending_copilot import MessageIntent, QueryDetector, SpendingCopilot, SpendingQuestionType
 
 
@@ -127,6 +127,72 @@ def test_where_did_my_money_go_this_month(db_session: Session) -> None:
     )
 
 
+def test_affordability_with_income_and_spending_history(db_session: Session) -> None:
+    user = _seed_user_with_transactions(db_session)
+    _add_income(db_session, user, Decimal("2400.00"), "Salary", _now())
+    _add_income(db_session, user, Decimal("2400.00"), "Salary", datetime(2026, 5, 20, 12, 0, tzinfo=UTC))
+    db_session.commit()
+    question = QueryDetector().parse_question("Can I afford a \u00a3700 holiday?")
+
+    assert question is not None
+    assert question.question_type == SpendingQuestionType.AFFORDABILITY
+
+    answer = SpendingCopilot().answer(db_session, user, question, reference_time=_now())
+
+    assert answer == (
+        "Based on your logged income (\u00a32400.00/month) and average spending "
+        "(\u00a3719.50/month), a \u00a3700.00 holiday appears affordable, "
+        "within your usual monthly buffer."
+    )
+
+
+def test_affordability_purchase_this_month_cleans_item_label(db_session: Session) -> None:
+    user = _seed_user_with_transactions(db_session)
+    _add_income(db_session, user, Decimal("2400.00"), "Salary", _now())
+    db_session.commit()
+    question = QueryDetector().parse_question("Can I afford a \u00a3300 purchase this month?")
+
+    assert question is not None
+    assert question.item == "purchase"
+
+    answer = SpendingCopilot().answer(db_session, user, question, reference_time=_now())
+
+    assert "a \u00a3300.00 purchase appears affordable" in answer
+
+
+def test_affordability_missing_income(db_session: Session) -> None:
+    user = _seed_user_with_transactions(db_session)
+    question = QueryDetector().parse_question("Can I afford a \u00a31200 laptop?")
+
+    answer = SpendingCopilot().answer(db_session, user, question, reference_time=_now())
+
+    assert answer == "I need logged income before I can assess affordability."
+
+
+def test_affordability_missing_spending_history(db_session: Session) -> None:
+    user = User(phone_number="+447700900998")
+    db_session.add(user)
+    db_session.flush()
+    _add_income(db_session, user, Decimal("2400.00"), "Salary", _now())
+    db_session.commit()
+    question = QueryDetector().parse_question("Can I afford a \u00a31200 laptop?")
+
+    answer = SpendingCopilot().answer(db_session, user, question, reference_time=_now())
+
+    assert answer == "I need spending history before I can assess affordability."
+
+
+def test_affordability_missing_income_and_spending_history(db_session: Session) -> None:
+    user = User(phone_number="+447700900997")
+    db_session.add(user)
+    db_session.commit()
+    question = QueryDetector().parse_question("Can I afford a \u00a31200 laptop?")
+
+    answer = SpendingCopilot().answer(db_session, user, question, reference_time=_now())
+
+    assert answer == "I need logged income and spending history before I can assess affordability."
+
+
 def test_last_10_expenses(db_session: Session) -> None:
     user = _seed_user_with_transactions(db_session)
 
@@ -174,6 +240,19 @@ def _add_transaction(db: Session, user: User, amount: Decimal, merchant: str, ca
             occurred_at=occurred_at,
             confidence_score=Decimal("0.900"),
             needs_review=False,
+        )
+    )
+
+
+def _add_income(db: Session, user: User, amount: Decimal, source: str, occurred_at: datetime) -> None:
+    db.add(
+        Income(
+            user_id=user.id,
+            amount=amount,
+            currency="GBP",
+            source=source,
+            raw_text=f"{source} {amount}",
+            occurred_at=occurred_at,
         )
     )
 

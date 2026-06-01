@@ -8,6 +8,7 @@ from app.models import ChatMessage, Transaction, User
 from app.schemas.expense import ParsedExpense
 from app.services.expense_parser import ExpenseParser
 from app.services.help_commands import ONBOARDING_MESSAGE, is_help_command
+from app.services.income_logging import IncomeDetector, log_income
 from app.services.spending_copilot import MessageIntent, QueryDetector, SpendingCopilot
 from app.services.transaction_corrections import TransactionCorrectionDetector, TransactionCorrectionService
 
@@ -43,6 +44,10 @@ def reply_to_text_message(
     correction = TransactionCorrectionDetector().detect(body)
     if correction:
         return TransactionCorrectionService().apply(db, user, correction, reference_time=now)
+
+    income = IncomeDetector().parse(body, reference_time=now)
+    if income:
+        return log_income(db, user, income)
 
     detector = QueryDetector()
     question = detector.parse_question(body)

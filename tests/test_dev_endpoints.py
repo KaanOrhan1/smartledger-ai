@@ -7,7 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.models import ChatMessage, Transaction, User
+from app.models import ChatMessage, Income, Transaction, User
 
 
 @pytest.fixture(autouse=True)
@@ -51,6 +51,22 @@ def test_dev_endpoint_logs_expense(client, db_session: Session) -> None:
     assert [message.direction for message in messages] == ["inbound", "outbound"]
 
 
+def test_dev_endpoint_logs_income_separately_from_expenses(client, db_session: Session) -> None:
+    response = client.post(
+        "/dev/message",
+        json={"whatsapp_number": "+447123456789", "body": "Salary \u00a32400"},
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"reply": "Logged income \u00a32400.00 from Salary."}
+
+    income = db_session.scalar(select(Income))
+    assert income is not None
+    assert income.amount == Decimal("2400.00")
+    assert income.source == "Salary"
+    assert db_session.scalar(select(Transaction)) is None
+
+
 def test_dev_message_still_works_without_external_api_key(client, db_session: Session) -> None:
     settings.gemini_api_key = ""
 
@@ -92,6 +108,51 @@ def test_dev_endpoint_answers_spending_question(client, db_session: Session) -> 
     assert response.status_code == 200
     assert response.json() == {"reply": "You spent \u00a332.00 this month across 1 transactions."}
     assert len(db_session.scalars(select(Transaction)).all()) == 1
+
+
+def test_dev_endpoint_answers_affordability_question(client, db_session: Session) -> None:
+    user = User(phone_number="+447123456789")
+    db_session.add(user)
+    db_session.flush()
+    db_session.add(
+        Income(
+            user_id=user.id,
+            amount=Decimal("2400.00"),
+            currency="GBP",
+            source="Salary",
+            raw_text="Salary GBP 2400",
+            occurred_at=datetime.now(UTC),
+        )
+    )
+    db_session.add(
+        Transaction(
+            user_id=user.id,
+            amount=Decimal("2100.00"),
+            currency="GBP",
+            merchant="Monthly Spending",
+            category="Other",
+            description="Monthly Spending",
+            raw_text="Monthly Spending",
+            occurred_at=datetime.now(UTC),
+            confidence_score=Decimal("0.900"),
+            needs_review=False,
+        )
+    )
+    db_session.commit()
+
+    response = client.post(
+        "/dev/message",
+        json={"whatsapp_number": "+447123456789", "body": "Can I afford a \u00a3700 holiday?"},
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "reply": (
+            "Based on your logged income (\u00a32400.00/month) and average spending "
+            "(\u00a32100.00/month), a \u00a3700.00 holiday may be tight, "
+            "but would reduce your monthly buffer significantly."
+        )
+    }
 
 
 def test_dev_endpoint_handles_correction(client, db_session: Session) -> None:

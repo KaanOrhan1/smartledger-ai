@@ -5,7 +5,7 @@ from sqlalchemy import engine_from_config, pool
 
 from app.core.config import settings
 from app.db.base import Base
-from app.models import chat_message, transaction, user  # noqa: F401
+from app.models import chat_message, income, transaction, user  # noqa: F401
 
 config = context.config
 
