@@ -21,6 +21,9 @@ class SpendingQuestionType(str, Enum):
     MERCHANT = "merchant"
     CATEGORY = "category"
     BIGGEST_CATEGORY = "biggest_category"
+    TOP_MERCHANTS = "top_merchants"
+    COMPARE_MONTHS = "compare_months"
+    MONEY_FLOW = "money_flow"
     LAST_10 = "last_10"
 
 
@@ -62,6 +65,15 @@ class QueryDetector:
         if re.search(r"\b(last|show)\b.*\b(10|ten)\b.*\bexpenses?\b", lowered):
             return SpendingQuestion(SpendingQuestionType.LAST_10)
 
+        if "top" in lowered and "merchant" in lowered:
+            return SpendingQuestion(SpendingQuestionType.TOP_MERCHANTS, period=self._period_from_text(lowered) or "month")
+
+        if "compare" in lowered and "this month" in lowered and "last month" in lowered:
+            return SpendingQuestion(SpendingQuestionType.COMPARE_MONTHS)
+
+        if "where" in lowered and "money" in lowered and "go" in lowered:
+            return SpendingQuestion(SpendingQuestionType.MONEY_FLOW, period=self._period_from_text(lowered) or "month")
+
         if "biggest" in lowered and "category" in lowered:
             return SpendingQuestion(SpendingQuestionType.BIGGEST_CATEGORY, period=self._period_from_text(lowered) or "month")
 
@@ -86,6 +98,9 @@ class QueryDetector:
         return (
             lowered.startswith("how much")
             or lowered.startswith("what was")
+            or lowered.startswith("what are")
+            or lowered.startswith("compare")
+            or lowered.startswith("where")
             or lowered.startswith("show ")
             or lowered.startswith("show my")
         )
@@ -118,6 +133,12 @@ class SpendingCopilot:
         now = reference_time or datetime.now(UTC)
         if question.question_type == SpendingQuestionType.LAST_10:
             return self._last_10_expenses(db, user)
+        if question.question_type == SpendingQuestionType.TOP_MERCHANTS:
+            return self.top_merchants(db, user, question.period or "month", now)
+        if question.question_type == SpendingQuestionType.COMPARE_MONTHS:
+            return self.compare_this_month_vs_last_month(db, user, now)
+        if question.question_type == SpendingQuestionType.MONEY_FLOW:
+            return self.money_flow(db, user, question.period or "month", now)
         if question.question_type == SpendingQuestionType.BIGGEST_CATEGORY:
             return self._biggest_category(db, user, question.period or "month", now)
         if question.question_type == SpendingQuestionType.MERCHANT:
@@ -160,6 +181,69 @@ class SpendingCopilot:
             return f"No spending found this {period}."
         category = row[0] or "Other"
         return f"Your biggest category this {period} is {category} ({self._money(row[1])})."
+
+    def top_merchants(self, db: Session, user: User, period: str, now: datetime) -> str:
+        start, end = self._period_bounds(period, now)
+        rows = db.execute(
+            select(
+                func.coalesce(Transaction.merchant, "Unknown").label("merchant"),
+                func.coalesce(func.sum(Transaction.amount), 0).label("total"),
+            )
+            .where(
+                Transaction.user_id == user.id,
+                Transaction.occurred_at >= start,
+                Transaction.occurred_at < end,
+            )
+            .group_by(func.coalesce(Transaction.merchant, "Unknown"))
+            .order_by(desc("total"), "merchant")
+            .limit(5)
+        ).all()
+        if not rows:
+            return f"No spending found this {period}."
+        lines = [f"{index}. {merchant}: {self._money(total)}" for index, (merchant, total) in enumerate(rows, start=1)]
+        return f"Top merchants this {period}:\n" + "\n".join(lines)
+
+    def compare_this_month_vs_last_month(self, db: Session, user: User, now: datetime) -> str:
+        this_start, this_end = self._period_bounds("month", now)
+        last_end = this_start
+        if this_start.month == 1:
+            last_start = this_start.replace(year=this_start.year - 1, month=12)
+        else:
+            last_start = this_start.replace(month=this_start.month - 1)
+
+        this_total, _this_count = self._sum_and_count(db, user, this_start, this_end)
+        last_total, _last_count = self._sum_and_count(db, user, last_start, last_end)
+        difference = this_total - last_total
+
+        if difference > 0:
+            movement = f"up {self._money(difference)}"
+        elif difference < 0:
+            movement = f"down {self._money(abs(difference))}"
+        else:
+            movement = "unchanged"
+
+        return f"This month: {self._money(this_total)}. Last month: {self._money(last_total)}. You're {movement}."
+
+    def money_flow(self, db: Session, user: User, period: str, now: datetime) -> str:
+        start, end = self._period_bounds(period, now)
+        rows = db.execute(
+            select(
+                func.coalesce(Transaction.category, "Other").label("category"),
+                func.coalesce(func.sum(Transaction.amount), 0).label("total"),
+            )
+            .where(
+                Transaction.user_id == user.id,
+                Transaction.occurred_at >= start,
+                Transaction.occurred_at < end,
+            )
+            .group_by(func.coalesce(Transaction.category, "Other"))
+            .order_by(desc("total"), "category")
+            .limit(5)
+        ).all()
+        if not rows:
+            return f"No spending found this {period}."
+        lines = [f"{category}: {self._money(total)}" for category, total in rows]
+        return f"Where your money went this {period}:\n" + "\n".join(lines)
 
     def _last_10_expenses(self, db: Session, user: User) -> str:
         transactions = db.scalars(

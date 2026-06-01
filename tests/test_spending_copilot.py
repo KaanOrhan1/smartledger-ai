@@ -4,7 +4,7 @@ from decimal import Decimal
 from sqlalchemy.orm import Session
 
 from app.models import Transaction, User
-from app.services.spending_copilot import MessageIntent, QueryDetector, SpendingCopilot
+from app.services.spending_copilot import MessageIntent, QueryDetector, SpendingCopilot, SpendingQuestionType
 
 
 def test_query_detector_distinguishes_expense_logging_messages() -> None:
@@ -73,11 +73,58 @@ def test_biggest_category(db_session: Session) -> None:
     answer = SpendingCopilot().answer(
         db_session,
         user,
-        QueryDetector().parse_question("What was my biggest spending category?"),
+        QueryDetector().parse_question("What was my biggest spending category this month?"),
         reference_time=_now(),
     )
 
     assert answer == "Your biggest category this month is Eating Out (\u00a3218.00)."
+
+
+def test_top_5_merchants_this_month(db_session: Session) -> None:
+    user = _seed_user_with_transactions(db_session)
+    question = QueryDetector().parse_question("What are my top 5 merchants this month?")
+
+    assert question is not None
+    assert question.question_type == SpendingQuestionType.TOP_MERCHANTS
+
+    answer = SpendingCopilot().answer(db_session, user, question, reference_time=_now())
+
+    assert answer == (
+        "Top merchants this month:\n"
+        "1. Uber: \u00a3124.00\n"
+        "2. Nando's: \u00a3118.00\n"
+        "3. Dishoom: \u00a3100.00\n"
+        "4. Tesco: \u00a338.00"
+    )
+
+
+def test_compare_this_month_vs_last_month(db_session: Session) -> None:
+    user = _seed_user_with_transactions(db_session)
+    question = QueryDetector().parse_question("Compare this month vs last month spending.")
+
+    assert question is not None
+    assert question.question_type == SpendingQuestionType.COMPARE_MONTHS
+
+    answer = SpendingCopilot().answer(db_session, user, question, reference_time=_now())
+
+    assert answer == "This month: \u00a3380.00. Last month: \u00a31059.00. You're down \u00a3679.00."
+
+
+def test_where_did_my_money_go_this_month(db_session: Session) -> None:
+    user = _seed_user_with_transactions(db_session)
+    question = QueryDetector().parse_question("Where did my money go this month?")
+
+    assert question is not None
+    assert question.question_type == SpendingQuestionType.MONEY_FLOW
+
+    answer = SpendingCopilot().answer(db_session, user, question, reference_time=_now())
+
+    assert answer == (
+        "Where your money went this month:\n"
+        "Eating Out: \u00a3218.00\n"
+        "Transport: \u00a3124.00\n"
+        "Groceries: \u00a338.00"
+    )
 
 
 def test_last_10_expenses(db_session: Session) -> None:
