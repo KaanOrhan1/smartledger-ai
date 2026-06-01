@@ -13,16 +13,13 @@ from app.models import ChatMessage, Transaction, User
 @pytest.fixture(autouse=True)
 def reset_environment_settings() -> Iterator[None]:
     original_environment = settings.environment
-    original_app_env = settings.app_env
     original_gemini_api_key = settings.gemini_api_key
     settings.environment = "test"
-    settings.app_env = "test"
     settings.gemini_api_key = ""
     try:
         yield
     finally:
         settings.environment = original_environment
-        settings.app_env = original_app_env
         settings.gemini_api_key = original_gemini_api_key
 
 
@@ -131,7 +128,17 @@ def test_dev_endpoint_handles_correction(client, db_session: Session) -> None:
 
 def test_dev_endpoint_disabled_outside_local_or_test(client) -> None:
     settings.environment = "production"
-    settings.app_env = "production"
+
+    response = client.post(
+        "/dev/message",
+        json={"whatsapp_number": "+447123456789", "body": "Tesco \u00a332"},
+    )
+
+    assert response.status_code == 404
+
+
+def test_dev_endpoint_uses_environment_only(client) -> None:
+    settings.environment = "production"
 
     response = client.post(
         "/dev/message",

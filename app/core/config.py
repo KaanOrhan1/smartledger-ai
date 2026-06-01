@@ -3,8 +3,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
     database_url: str = "postgresql+psycopg://smartledger:smartledger@localhost:5432/smartledger"
-    environment: str = "local"
-    app_env: str = "local"
+    environment: str = "production"
     gemini_api_key: str = ""
     gemini_model: str = "gemini-2.0-flash"
     twilio_auth_token: str = ""

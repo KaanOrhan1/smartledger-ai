@@ -54,6 +54,8 @@ def reply_to_text_message(
 
 
 def get_or_create_user(db: Session, phone_number: str) -> User:
+    if not phone_number.strip():
+        raise ValueError("phone_number is required")
     user = db.scalar(select(User).where(User.phone_number == phone_number))
     if user:
         return user
@@ -88,6 +90,11 @@ def store_outbound_message(db: Session, user: User, reply: str, provider: str) -
 def handle_parsed_expense(db: Session, user: User, raw_text: str, parsed: ParsedExpense) -> str:
     if parsed.amount is None:
         return "I could not find an amount. Try: 'GBP 12.50 lunch at Pret today'."
+
+    if parsed.needs_review or parsed.confidence_score < Decimal("0.800"):
+        merchant = f" at {parsed.merchant}" if parsed.merchant else ""
+        category = f" under {parsed.category}" if parsed.category else ""
+        return f"I found {format_money(parsed.amount)}{merchant}{category}, but I need confirmation before logging it."
 
     transaction = Transaction(
         user_id=user.id,

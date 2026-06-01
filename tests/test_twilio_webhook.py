@@ -14,16 +14,13 @@ from app.models import ChatMessage, Transaction, User
 @pytest.fixture(autouse=True)
 def reset_twilio_settings() -> Iterator[None]:
     original_token = settings.twilio_auth_token
-    original_env = settings.app_env
     original_environment = settings.environment
     settings.twilio_auth_token = ""
-    settings.app_env = "test"
     settings.environment = "test"
     try:
         yield
     finally:
         settings.twilio_auth_token = original_token
-        settings.app_env = original_env
         settings.environment = original_environment
 
 
@@ -89,8 +86,26 @@ def test_duplicate_message_sid_is_idempotent(client, db_session: Session) -> Non
     assert [message.direction for message in messages] == ["inbound", "outbound"]
 
 
+def test_duplicate_message_sid_integrity_error_is_idempotent(client, db_session: Session, monkeypatch) -> None:
+    user = User(phone_number="+447700900123")
+    db_session.add(user)
+    db_session.flush()
+    db_session.add(ChatMessage(user_id=user.id, direction="inbound", provider="twilio", provider_message_sid="SMRACE", body="original"))
+    db_session.commit()
+    monkeypatch.setattr("app.api.twilio._is_duplicate_message", lambda _db, _message_sid: False)
+
+    response = client.post(
+        "/webhooks/twilio/whatsapp",
+        data=_base_payload(Body="GBP 18.40 dinner at Dishoom today", MessageSid="SMRACE"),
+    )
+
+    assert response.status_code == 200
+    assert "I already processed this WhatsApp message" in response.text
+    assert db_session.scalar(select(Transaction)) is None
+
+
 def test_invalid_twilio_signature_returns_403_when_token_is_set(client) -> None:
-    settings.app_env = "production"
+    settings.environment = "production"
     settings.twilio_auth_token = "secret-token"
     payload = _base_payload(Body="GBP 18.40 dinner at Dishoom today", MessageSid="SM126")
 
@@ -104,7 +119,7 @@ def test_invalid_twilio_signature_returns_403_when_token_is_set(client) -> None:
 
 
 def test_valid_twilio_signature_allows_request_when_token_is_set(client) -> None:
-    settings.app_env = "production"
+    settings.environment = "production"
     settings.twilio_auth_token = "secret-token"
     payload = _base_payload(Body="GBP 18.40 dinner at Dishoom today", MessageSid="SM127")
     url = "http://testserver/webhooks/twilio/whatsapp"
@@ -121,7 +136,7 @@ def test_valid_twilio_signature_allows_request_when_token_is_set(client) -> None
 
 
 def test_local_mode_allows_unsigned_request_when_token_missing(client) -> None:
-    settings.app_env = "local"
+    settings.environment = "local"
     settings.twilio_auth_token = ""
     payload = _base_payload(Body="GBP 9.99 lunch at Pret today", MessageSid="SM128")
 
@@ -129,6 +144,34 @@ def test_local_mode_allows_unsigned_request_when_token_missing(client) -> None:
 
     assert response.status_code == 200
     assert "Logged \u00a39.99 at Pret" in response.text
+
+
+def test_missing_from_is_rejected_without_creating_user(client, db_session: Session) -> None:
+    payload = _base_payload(From="", Body="GBP 18.40 dinner at Dishoom today", MessageSid="SM150")
+
+    response = client.post("/webhooks/twilio/whatsapp", data=payload)
+
+    assert response.status_code == 400
+    assert db_session.scalar(select(User)) is None
+
+
+def test_missing_body_without_media_is_rejected_without_creating_transaction(client, db_session: Session) -> None:
+    payload = _base_payload(Body="", MessageSid="SM151", NumMedia="0")
+
+    response = client.post("/webhooks/twilio/whatsapp", data=payload)
+
+    assert response.status_code == 400
+    assert db_session.scalar(select(Transaction)) is None
+
+
+def test_missing_body_with_media_is_allowed_and_rejected_politely(client, db_session: Session) -> None:
+    payload = _base_payload(Body="", MessageSid="SM152", NumMedia="1", MediaUrl0="https://example.com/audio.ogg")
+
+    response = client.post("/webhooks/twilio/whatsapp", data=payload)
+
+    assert response.status_code == 200
+    assert "I can only process text expenses right now" in response.text
+    assert db_session.scalar(select(Transaction)) is None
 
 
 def test_whatsapp_webhook_handles_unparseable_message(client, db_session: Session) -> None:
@@ -139,6 +182,17 @@ def test_whatsapp_webhook_handles_unparseable_message(client, db_session: Sessio
 
     assert response.status_code == 200
     assert "I could not find an amount" in response.text
+    assert db_session.scalar(select(Transaction)) is None
+
+
+def test_low_confidence_expense_requires_confirmation_and_does_not_create_transaction(client, db_session: Session) -> None:
+    response = client.post(
+        "/webhooks/twilio/whatsapp",
+        data=_base_payload(Body="\u00a312", MessageSid="SM153"),
+    )
+
+    assert response.status_code == 200
+    assert "I found \u00a312.00, but I need confirmation before logging it." in response.text
     assert db_session.scalar(select(Transaction)) is None
 
 

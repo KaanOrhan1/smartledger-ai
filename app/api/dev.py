@@ -40,4 +40,4 @@ def dev_message(
 
 
 def _dev_endpoints_enabled() -> bool:
-    return settings.environment in {"local", "test"} or settings.app_env in {"local", "test"}
+    return settings.environment in {"local", "test"}

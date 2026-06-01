@@ -22,7 +22,7 @@ cp .env.example .env
 docker compose up --build
 ```
 
-Run migrations:
+The API container runs `alembic upgrade head` on startup via `docker-entrypoint.sh`. You can also run migrations manually:
 
 ```bash
 docker compose exec api alembic upgrade head
@@ -51,7 +51,7 @@ Response:
 
 ## Local Manual Testing
 
-`POST /dev/message` lets you test the same core message handling logic without Twilio. It is enabled only when `ENVIRONMENT` or `APP_ENV` is `local` or `test`.
+`POST /dev/message` lets you test the same core message handling logic without Twilio. It is enabled only when `ENVIRONMENT` is `local` or `test`.
 
 Log an expense:
 
@@ -90,7 +90,6 @@ curl -X POST http://localhost:8000/dev/message \
 ```env
 DATABASE_URL=postgresql+psycopg://smartledger:smartledger@postgres:5432/smartledger
 ENVIRONMENT=local
-APP_ENV=local
 GEMINI_API_KEY=
 GEMINI_MODEL=gemini-2.0-flash
 TWILIO_AUTH_TOKEN=
@@ -98,7 +97,7 @@ TWILIO_AUTH_TOKEN=
 
 Set `GEMINI_API_KEY` to enable Gemini extraction. If it is missing, empty, fails, or returns invalid JSON, SmartLedger AI falls back to the local rule-based parser.
 
-Set `TWILIO_AUTH_TOKEN` in production. Incoming Twilio webhook requests are validated with Twilio's official request signature validator. In `local` or `test`, unsigned requests are allowed when the token is empty.
+Set `TWILIO_AUTH_TOKEN` in production. Incoming Twilio webhook requests are validated with Twilio's official request signature validator. In `ENVIRONMENT=local` or `ENVIRONMENT=test`, unsigned requests are allowed when the token is empty.
 
 ## Twilio WhatsApp Webhook
 

@@ -4,6 +4,7 @@ from urllib.parse import parse_qs
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from twilio.request_validator import RequestValidator
@@ -12,7 +13,7 @@ from app.core.config import settings
 from app.db.session import get_db
 from app.models import ChatMessage
 from app.services.expense_parser import ExpenseParser, get_expense_parser
-from app.services.message_handler import get_or_create_user, normalize_whatsapp_number, process_text_message, store_inbound_message, store_outbound_message
+from app.services.message_handler import get_or_create_user, normalize_whatsapp_number, reply_to_text_message, store_inbound_message, store_outbound_message
 
 router = APIRouter(prefix="/webhooks/twilio", tags=["twilio"])
 
@@ -41,25 +42,25 @@ async def receive_whatsapp_message(
     _validate_twilio_signature(request, form)
 
     message = _twilio_message_from_form(form)
+    _validate_required_twilio_fields(message)
     user = get_or_create_user(db, normalize_whatsapp_number(message.from_number))
 
     if _is_duplicate_message(db, message.message_sid):
         return _twiml(DUPLICATE_REPLY)
 
-    if message.num_media > 0:
+    try:
         store_inbound_message(db, user, message.body, provider="twilio", provider_message_sid=message.message_sid or None)
-        reply = MEDIA_UNSUPPORTED_REPLY
-        store_outbound_message(db, user, reply, provider="twilio")
-    else:
-        reply = process_text_message(
-            db,
-            whatsapp_number=message.from_number,
-            body=message.body,
-            parser=parser,
-            provider="twilio",
-            provider_message_sid=message.message_sid or None,
-        )
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        return _twiml(DUPLICATE_REPLY)
 
+    if message.num_media > 0:
+        reply = MEDIA_UNSUPPORTED_REPLY
+    else:
+        reply = reply_to_text_message(db, user, message.body, parser)
+
+    store_outbound_message(db, user, reply, provider="twilio")
     db.commit()
 
     return _twiml(reply)
@@ -68,7 +69,7 @@ async def receive_whatsapp_message(
 def _validate_twilio_signature(request: Request, form: dict[str, str]) -> None:
     auth_token = settings.twilio_auth_token.strip()
     if not auth_token:
-        if settings.app_env in {"local", "test"}:
+        if settings.environment in {"local", "test"}:
             return
         raise HTTPException(status_code=403, detail="Twilio signature validation is not configured.")
 
@@ -92,6 +93,13 @@ def _twilio_message_from_form(form: dict[str, str]) -> TwilioWhatsAppMessage:
         media_url_0=form.get("MediaUrl0", ""),
         media_content_type_0=form.get("MediaContentType0", ""),
     )
+
+
+def _validate_required_twilio_fields(message: TwilioWhatsAppMessage) -> None:
+    if not message.from_number.strip():
+        raise HTTPException(status_code=400, detail="Missing required Twilio field: From")
+    if message.num_media == 0 and not message.body.strip():
+        raise HTTPException(status_code=400, detail="Missing required Twilio field: Body")
 
 
 def _parse_int(value: str) -> int:
