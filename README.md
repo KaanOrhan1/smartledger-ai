@@ -2,7 +2,7 @@
 
 SmartLedger AI is a focused backend MVP for logging expenses from WhatsApp messages via Twilio. It receives WhatsApp webhook messages, extracts expense details through an LLM-ready parser interface, stores users/messages/transactions in PostgreSQL, and returns Twilio-compatible responses.
 
-No mobile app, dashboard, frontend, voice, image, vector search, payments, income, budget, or email forwarding is included.
+No mobile app, dashboard, frontend, voice, image, vector search, payments, budget, or email forwarding is included.
 
 ## Stack
 
@@ -93,11 +93,17 @@ ENVIRONMENT=local
 GEMINI_API_KEY=
 GEMINI_MODEL=gemini-2.0-flash
 TWILIO_AUTH_TOKEN=
+PUBLIC_WEBHOOK_BASE_URL=
+MAX_REQUEST_BODY_BYTES=65536
 ```
 
 Set `GEMINI_API_KEY` to enable Gemini extraction. If it is missing, empty, fails, or returns invalid JSON, SmartLedger AI falls back to the local rule-based parser.
 
 Set `TWILIO_AUTH_TOKEN` in production. Incoming Twilio webhook requests are validated with Twilio's official request signature validator. In `ENVIRONMENT=local` or `ENVIRONMENT=test`, unsigned requests are allowed when the token is empty.
+
+Set `PUBLIC_WEBHOOK_BASE_URL` in proxied production deployments when the public URL Twilio calls differs from the internal FastAPI URL, for example `https://hooks.example.com`.
+
+Requests larger than `MAX_REQUEST_BODY_BYTES` are rejected before processing.
 
 ## Twilio WhatsApp Webhook
 
@@ -122,7 +128,7 @@ The webhook reads:
 - `MediaUrl0`
 - `MediaContentType0`
 
-Only text expenses are processed in this MVP. Media messages receive a polite TwiML response and are not converted into transactions. `MessageSid` is used for idempotency so duplicate Twilio retries do not create duplicate transactions.
+Only text expenses are processed in this MVP. Media messages receive a polite TwiML response and are not converted into transactions. `MessageSid` is required and used for idempotency so duplicate Twilio retries do not create duplicate transactions.
 
 ## Onboarding And Help
 
@@ -142,8 +148,9 @@ Incoming text uses one shared backend flow for Twilio and `/dev/message`:
 
 1. help/onboarding commands
 2. transaction corrections
-3. Spending Copilot questions
-4. expense parsing and logging
+3. income logging
+4. Spending Copilot questions
+5. expense parsing and logging
 
 Every normal inbound message and outbound reply is stored in `chat_messages`.
 
@@ -175,17 +182,31 @@ Supported questions:
 - spend by merchant
 - spend by category
 - biggest category this month
+- top 5 merchants this month
+- this month vs last month comparison
+- where money went this month
 - last 10 expenses
+- affordability questions
 
 Example responses:
 
 ```text
 You spent £124.00 on Uber this month across 8 transactions.
 Your biggest category this month is Eating Out (£218.00).
+Based on your logged income (£2400.00/month) and average spending (£2100.00/month), a £700.00 holiday may be tight, but would reduce your monthly buffer significantly.
 Last expenses:
 21 Jun: Uber £20.00
 20 Jun: Tesco £32.00
 ```
+
+## Income Logging
+
+Income is stored separately from expenses. Supported messages include:
+
+- `Salary GBP 2400`
+- `Income GBP 500`
+- `Freelance GBP 300`
+- `Bonus GBP 1000`
 
 ## Transaction Corrections
 
@@ -220,6 +241,7 @@ Tables:
 
 - `users`
 - `transactions`
+- `incomes`
 - `chat_messages`
 
 Money is stored as `NUMERIC(12, 2)`. Parser confidence is stored as `NUMERIC(4, 3)`.

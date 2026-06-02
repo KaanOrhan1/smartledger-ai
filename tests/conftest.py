@@ -6,7 +6,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.db.base import Base
 from app.db.session import get_db
-from app.main import app
+from app.main import create_app
 from app.models import ChatMessage, Income, Transaction, User  # noqa: F401
 
 
@@ -29,6 +29,8 @@ def db_session() -> Session:
 
 @pytest.fixture()
 def client(db_session: Session) -> TestClient:
+    app = create_app()
+
     def override_get_db():
         yield db_session
 

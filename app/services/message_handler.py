@@ -4,6 +4,7 @@ from decimal import Decimal
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.logging import get_logger, mask_phone
 from app.models import ChatMessage, Transaction, User
 from app.schemas.expense import ParsedExpense
 from app.services.expense_parser import ExpenseParser
@@ -11,6 +12,8 @@ from app.services.help_commands import ONBOARDING_MESSAGE, is_help_command
 from app.services.income_logging import IncomeDetector, log_income
 from app.services.spending_copilot import MessageIntent, QueryDetector, SpendingCopilot
 from app.services.transaction_corrections import TransactionCorrectionDetector, TransactionCorrectionService
+
+logger = get_logger(__name__)
 
 
 def process_text_message(
@@ -63,10 +66,12 @@ def get_or_create_user(db: Session, phone_number: str) -> User:
         raise ValueError("phone_number is required")
     user = db.scalar(select(User).where(User.phone_number == phone_number))
     if user:
+        logger.info("user_found", extra={"user_id": str(user.id), "phone": mask_phone(phone_number)})
         return user
     user = User(phone_number=phone_number)
     db.add(user)
     db.flush()
+    logger.info("user_created", extra={"user_id": str(user.id), "phone": mask_phone(phone_number)})
     return user
 
 
@@ -97,6 +102,14 @@ def handle_parsed_expense(db: Session, user: User, raw_text: str, parsed: Parsed
         return "I could not find an amount. Try: 'GBP 12.50 lunch at Pret today'."
 
     if parsed.needs_review or parsed.confidence_score < Decimal("0.800"):
+        logger.info(
+            "parser_needs_review",
+            extra={
+                "user_id": str(user.id),
+                "confidence_score": str(parsed.confidence_score),
+                "needs_review": parsed.needs_review,
+            },
+        )
         merchant = f" at {parsed.merchant}" if parsed.merchant else ""
         category = f" under {parsed.category}" if parsed.category else ""
         return f"I found {format_money(parsed.amount)}{merchant}{category}, but I need confirmation before logging it."
@@ -114,6 +127,15 @@ def handle_parsed_expense(db: Session, user: User, raw_text: str, parsed: Parsed
         needs_review=parsed.needs_review,
     )
     db.add(transaction)
+    logger.info(
+        "transaction_created",
+        extra={
+            "user_id": str(user.id),
+            "amount": str(parsed.amount),
+            "currency": parsed.currency,
+            "category": parsed.category,
+        },
+    )
 
     merchant = f" at {parsed.merchant}" if parsed.merchant else ""
     category = f" under {parsed.category}" if parsed.category else ""

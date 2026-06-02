@@ -7,7 +7,10 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from app.core.config import settings
+from app.core.logging import get_logger
 from app.schemas.expense import ParsedExpense
+
+logger = get_logger(__name__)
 
 
 class ExpenseParser(Protocol):
@@ -191,13 +194,15 @@ class GeminiExpenseParser:
 
     def parse(self, text: str, reference_time: datetime | None = None) -> ParsedExpense:
         if not self.api_key.strip():
+            logger.info("parser_fallback", extra={"reason": "missing_gemini_api_key"})
             return self.fallback_parser.parse(text, reference_time=reference_time)
 
         try:
             raw_response = self.client(text, reference_time or datetime.now(UTC))
             data = self._load_json(raw_response)
             return self._parsed_expense_from_gemini(data, text, reference_time)
-        except (KeyError, TypeError, ValueError, InvalidOperation, HTTPError, URLError, TimeoutError):
+        except (KeyError, TypeError, ValueError, InvalidOperation, HTTPError, URLError, TimeoutError) as exc:
+            logger.info("parser_fallback", extra={"reason": type(exc).__name__})
             return self.fallback_parser.parse(text, reference_time=reference_time)
 
     def _call_gemini(self, text: str, reference_time: datetime) -> str:

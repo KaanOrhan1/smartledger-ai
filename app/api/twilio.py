@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from html import escape
+from logging import LoggerAdapter
 from urllib.parse import parse_qs
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -10,6 +11,7 @@ from sqlalchemy.orm import Session
 from twilio.request_validator import RequestValidator
 
 from app.core.config import settings
+from app.core.logging import get_logger, mask_phone
 from app.db.session import get_db
 from app.models import ChatMessage
 from app.services.expense_parser import ExpenseParser, get_expense_parser
@@ -19,6 +21,7 @@ router = APIRouter(prefix="/webhooks/twilio", tags=["twilio"])
 
 MEDIA_UNSUPPORTED_REPLY = "I can only process text expenses right now. Voice notes and screenshots are coming soon."
 DUPLICATE_REPLY = "I already processed this WhatsApp message."
+logger = get_logger(__name__)
 
 
 @dataclass(frozen=True)
@@ -37,15 +40,20 @@ async def receive_whatsapp_message(
     db: Session = Depends(get_db),
     parser: ExpenseParser = Depends(get_expense_parser),
 ) -> Response:
+    _validate_request_size(request)
     raw_body = (await request.body()).decode("utf-8")
+    _validate_raw_body_size(raw_body)
     form = _parse_form(raw_body)
     _validate_twilio_signature(request, form)
 
     message = _twilio_message_from_form(form)
     _validate_required_twilio_fields(message)
+    log = LoggerAdapter(logger, {"provider": "twilio", "message_sid": message.message_sid, "phone": mask_phone(message.from_number)})
+    log.info("twilio_webhook_received", extra={"num_media": message.num_media})
     user = get_or_create_user(db, normalize_whatsapp_number(message.from_number))
 
     if _is_duplicate_message(db, message.message_sid):
+        log.info("twilio_duplicate_message_detected")
         return _twiml(DUPLICATE_REPLY)
 
     try:
@@ -53,6 +61,7 @@ async def receive_whatsapp_message(
         db.flush()
     except IntegrityError:
         db.rollback()
+        log.info("twilio_duplicate_message_integrity_error")
         return _twiml(DUPLICATE_REPLY)
 
     if message.num_media > 0:
@@ -75,8 +84,35 @@ def _validate_twilio_signature(request: Request, form: dict[str, str]) -> None:
 
     signature = request.headers.get("X-Twilio-Signature", "")
     validator = RequestValidator(auth_token)
-    if not validator.validate(str(request.url), form, signature):
+    if not validator.validate(_signed_webhook_url(request), form, signature):
         raise HTTPException(status_code=403, detail="Invalid Twilio signature.")
+
+
+def _signed_webhook_url(request: Request) -> str:
+    if not settings.public_webhook_base_url.strip():
+        return str(request.url)
+    base_url = settings.public_webhook_base_url.rstrip("/")
+    url = f"{base_url}{request.url.path}"
+    if request.url.query:
+        url = f"{url}?{request.url.query}"
+    return url
+
+
+def _validate_request_size(request: Request) -> None:
+    content_length = request.headers.get("content-length")
+    if not content_length:
+        return
+    try:
+        request_size = int(content_length)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid Content-Length header.")
+    if request_size > settings.max_request_body_bytes:
+        raise HTTPException(status_code=413, detail="Request body too large.")
+
+
+def _validate_raw_body_size(raw_body: str) -> None:
+    if len(raw_body.encode("utf-8")) > settings.max_request_body_bytes:
+        raise HTTPException(status_code=413, detail="Request body too large.")
 
 
 def _parse_form(raw_body: str) -> dict[str, str]:
@@ -98,6 +134,8 @@ def _twilio_message_from_form(form: dict[str, str]) -> TwilioWhatsAppMessage:
 def _validate_required_twilio_fields(message: TwilioWhatsAppMessage) -> None:
     if not message.from_number.strip():
         raise HTTPException(status_code=400, detail="Missing required Twilio field: From")
+    if not message.message_sid.strip():
+        raise HTTPException(status_code=400, detail="Missing required Twilio field: MessageSid")
     if message.num_media == 0 and not message.body.strip():
         raise HTTPException(status_code=400, detail="Missing required Twilio field: Body")
 

@@ -3,10 +3,12 @@ from datetime import UTC, datetime
 from decimal import Decimal
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.main import create_app
 from app.models import ChatMessage, Income, Transaction, User
 
 
@@ -187,10 +189,11 @@ def test_dev_endpoint_handles_correction(client, db_session: Session) -> None:
     assert len(db_session.scalars(select(Transaction)).all()) == 1
 
 
-def test_dev_endpoint_disabled_outside_local_or_test(client) -> None:
+def test_dev_endpoint_disabled_outside_local_or_test() -> None:
     settings.environment = "production"
+    production_app = create_app()
 
-    response = client.post(
+    response = TestClient(production_app).post(
         "/dev/message",
         json={"whatsapp_number": "+447123456789", "body": "Tesco \u00a332"},
     )
@@ -198,12 +201,9 @@ def test_dev_endpoint_disabled_outside_local_or_test(client) -> None:
     assert response.status_code == 404
 
 
-def test_dev_endpoint_uses_environment_only(client) -> None:
+def test_dev_endpoint_is_not_registered_in_production() -> None:
     settings.environment = "production"
+    production_app = create_app()
 
-    response = client.post(
-        "/dev/message",
-        json={"whatsapp_number": "+447123456789", "body": "Tesco \u00a332"},
-    )
-
-    assert response.status_code == 404
+    paths = {route.path for route in production_app.routes}
+    assert "/dev/message" not in paths

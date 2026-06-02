@@ -15,13 +15,19 @@ from app.models import ChatMessage, Transaction, User
 def reset_twilio_settings() -> Iterator[None]:
     original_token = settings.twilio_auth_token
     original_environment = settings.environment
+    original_public_webhook_base_url = settings.public_webhook_base_url
+    original_max_request_body_bytes = settings.max_request_body_bytes
     settings.twilio_auth_token = ""
     settings.environment = "test"
+    settings.public_webhook_base_url = ""
+    settings.max_request_body_bytes = 65536
     try:
         yield
     finally:
         settings.twilio_auth_token = original_token
         settings.environment = original_environment
+        settings.public_webhook_base_url = original_public_webhook_base_url
+        settings.max_request_body_bytes = original_max_request_body_bytes
 
 
 def test_valid_text_expense_webhook(client, db_session: Session) -> None:
@@ -135,6 +141,24 @@ def test_valid_twilio_signature_allows_request_when_token_is_set(client) -> None
     assert "Logged \u00a318.40 at Dishoom under Eating Out." in response.text
 
 
+def test_public_webhook_base_url_is_used_for_twilio_signature(client) -> None:
+    settings.environment = "production"
+    settings.twilio_auth_token = "secret-token"
+    settings.public_webhook_base_url = "https://hooks.example.com"
+    payload = _base_payload(Body="GBP 18.40 dinner at Dishoom today", MessageSid="SMPUBLIC")
+    signed_url = "https://hooks.example.com/webhooks/twilio/whatsapp"
+    signature = RequestValidator(settings.twilio_auth_token).compute_signature(signed_url, payload)
+
+    response = client.post(
+        "/webhooks/twilio/whatsapp",
+        data=payload,
+        headers={"X-Twilio-Signature": signature},
+    )
+
+    assert response.status_code == 200
+    assert "Logged \u00a318.40 at Dishoom under Eating Out." in response.text
+
+
 def test_local_mode_allows_unsigned_request_when_token_missing(client) -> None:
     settings.environment = "local"
     settings.twilio_auth_token = ""
@@ -164,6 +188,15 @@ def test_missing_body_without_media_is_rejected_without_creating_transaction(cli
     assert db_session.scalar(select(Transaction)) is None
 
 
+def test_missing_message_sid_is_rejected(client, db_session: Session) -> None:
+    payload = _base_payload(Body="GBP 18.40 dinner at Dishoom today", MessageSid="")
+
+    response = client.post("/webhooks/twilio/whatsapp", data=payload)
+
+    assert response.status_code == 400
+    assert db_session.scalar(select(Transaction)) is None
+
+
 def test_missing_body_with_media_is_allowed_and_rejected_politely(client, db_session: Session) -> None:
     payload = _base_payload(Body="", MessageSid="SM152", NumMedia="1", MediaUrl0="https://example.com/audio.ogg")
 
@@ -171,6 +204,18 @@ def test_missing_body_with_media_is_allowed_and_rejected_politely(client, db_ses
 
     assert response.status_code == 200
     assert "I can only process text expenses right now" in response.text
+    assert db_session.scalar(select(Transaction)) is None
+
+
+def test_oversized_twilio_request_is_rejected(client, db_session: Session) -> None:
+    settings.max_request_body_bytes = 10
+
+    response = client.post(
+        "/webhooks/twilio/whatsapp",
+        data=_base_payload(Body="GBP 18.40 dinner at Dishoom today", MessageSid="SM154"),
+    )
+
+    assert response.status_code == 413
     assert db_session.scalar(select(Transaction)) is None
 
 
