@@ -69,6 +69,31 @@ def test_dev_endpoint_logs_income_separately_from_expenses(client, db_session: S
     assert db_session.scalar(select(Transaction)) is None
 
 
+def test_dev_endpoint_logs_supported_income_sources(client, db_session: Session) -> None:
+    examples = [
+        ("Income \u00a3500", Decimal("500.00"), "Income"),
+        ("Freelance \u00a3300", Decimal("300.00"), "Freelance"),
+        ("Bonus \u00a31000", Decimal("1000.00"), "Bonus"),
+    ]
+
+    for index, (body, amount, source) in enumerate(examples):
+        response = client.post(
+            "/dev/message",
+            json={"whatsapp_number": f"+44712345678{index}", "body": body},
+        )
+
+        assert response.status_code == 200
+        assert response.json() == {"reply": f"Logged income \u00a3{amount:.2f} from {source}."}
+
+    incomes = db_session.scalars(select(Income).order_by(Income.source)).all()
+    assert [(income.source, income.amount) for income in incomes] == [
+        ("Bonus", Decimal("1000.00")),
+        ("Freelance", Decimal("300.00")),
+        ("Income", Decimal("500.00")),
+    ]
+    assert db_session.scalar(select(Transaction)) is None
+
+
 def test_dev_message_still_works_without_external_api_key(client, db_session: Session) -> None:
     settings.gemini_api_key = ""
 

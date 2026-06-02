@@ -160,6 +160,26 @@ def test_affordability_purchase_this_month_cleans_item_label(db_session: Session
     assert "a \u00a3300.00 purchase appears affordable" in answer
 
 
+def test_affordability_laptop_question_with_income_and_spending_history(db_session: Session) -> None:
+    user = _seed_user_with_transactions(db_session)
+    _add_income(db_session, user, Decimal("2400.00"), "Salary", _now())
+    db_session.commit()
+    question = QueryDetector().parse_question("Can I afford a \u00a31200 laptop?")
+
+    assert question is not None
+    assert question.question_type == SpendingQuestionType.AFFORDABILITY
+    assert question.amount == Decimal("1200.00")
+    assert question.item == "laptop"
+
+    answer = SpendingCopilot().answer(db_session, user, question, reference_time=_now())
+
+    assert answer == (
+        "Based on your logged income (\u00a32400.00/month) and average spending "
+        "(\u00a3719.50/month), a \u00a31200.00 laptop appears affordable, "
+        "but would reduce your monthly buffer significantly."
+    )
+
+
 def test_affordability_missing_income(db_session: Session) -> None:
     user = _seed_user_with_transactions(db_session)
     question = QueryDetector().parse_question("Can I afford a \u00a31200 laptop?")
