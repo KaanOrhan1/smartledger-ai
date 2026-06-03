@@ -11,7 +11,12 @@ ONBOARDING_MESSAGE = (
     "- What was my biggest category?\n\n"
     "If I get something wrong, say:\n"
     "- no it was GBP 23\n"
-    "- delete that"
+    "- delete that\n\n"
+    "Privacy controls:\n"
+    "- privacy\n"
+    "- export my data\n"
+    "- delete my data\n"
+    "- stop"
 )
 
 

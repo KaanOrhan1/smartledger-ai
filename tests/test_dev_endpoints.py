@@ -214,6 +214,150 @@ def test_dev_endpoint_handles_correction(client, db_session: Session) -> None:
     assert len(db_session.scalars(select(Transaction)).all()) == 1
 
 
+def test_privacy_command_explains_stored_data_and_gemini_status(client) -> None:
+    response = client.post(
+        "/dev/message",
+        json={"whatsapp_number": "+447123456789", "body": "privacy"},
+    )
+
+    assert response.status_code == 200
+    reply = response.json()["reply"]
+    assert "WhatsApp number, income records, expenses, and chat messages" in reply
+    assert "Gemini extraction is currently disabled" in reply
+    assert "delete my data" in reply
+
+
+def test_export_my_data_returns_structured_summary(client, db_session: Session) -> None:
+    user = User(phone_number="+447123456789")
+    db_session.add(user)
+    db_session.flush()
+    db_session.add(
+        Income(
+            user_id=user.id,
+            amount=Decimal("2400.00"),
+            currency="GBP",
+            source="Salary",
+            raw_text="Salary GBP 2400",
+            occurred_at=datetime.now(UTC),
+        )
+    )
+    db_session.add(
+        Transaction(
+            user_id=user.id,
+            amount=Decimal("32.00"),
+            currency="GBP",
+            merchant="Tesco",
+            category="Groceries",
+            description="Tesco",
+            raw_text="Tesco GBP 32",
+            occurred_at=datetime.now(UTC),
+            confidence_score=Decimal("0.900"),
+            needs_review=False,
+        )
+    )
+    db_session.commit()
+
+    response = client.post(
+        "/dev/message",
+        json={"whatsapp_number": "+447123456789", "body": "export my data"},
+    )
+
+    assert response.status_code == 200
+    reply = response.json()["reply"]
+    assert "Your SmartLedger data:" in reply
+    assert "Profile: +447123456789, processing active" in reply
+    assert "Income records: 1" in reply
+    assert "- Salary: \u00a32400.00" in reply
+    assert "Expenses: 1" in reply
+    assert "- Tesco: \u00a332.00 (Groceries)" in reply
+    assert "Recent messages:" in reply
+
+
+def test_delete_my_data_requires_confirmation(client, db_session: Session) -> None:
+    client.post(
+        "/dev/message",
+        json={"whatsapp_number": "+447123456789", "body": "Salary \u00a32400"},
+    )
+
+    response = client.post(
+        "/dev/message",
+        json={"whatsapp_number": "+447123456789", "body": "delete my data"},
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "reply": (
+            "To confirm deletion, send 'delete my data' again. "
+            "This will permanently remove your profile, messages, income, and expenses."
+        )
+    }
+    assert db_session.scalar(select(User).where(User.phone_number == "+447123456789")) is not None
+    assert db_session.scalar(select(Income)) is not None
+
+
+def test_delete_my_data_confirmed_deletes_all_user_data(client, db_session: Session) -> None:
+    client.post(
+        "/dev/message",
+        json={"whatsapp_number": "+447123456789", "body": "Salary \u00a32400"},
+    )
+    client.post(
+        "/dev/message",
+        json={"whatsapp_number": "+447123456789", "body": "Tesco \u00a332"},
+    )
+    client.post(
+        "/dev/message",
+        json={"whatsapp_number": "+447123456789", "body": "delete my data"},
+    )
+
+    response = client.post(
+        "/dev/message",
+        json={"whatsapp_number": "+447123456789", "body": "delete my data"},
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"reply": "Deleted your SmartLedger data."}
+    assert db_session.scalar(select(User)) is None
+    assert db_session.scalar(select(Income)) is None
+    assert db_session.scalar(select(Transaction)) is None
+    assert db_session.scalar(select(ChatMessage)) is None
+
+
+def test_stop_disables_future_processing(client, db_session: Session) -> None:
+    stop_response = client.post(
+        "/dev/message",
+        json={"whatsapp_number": "+447123456789", "body": "stop"},
+    )
+
+    assert stop_response.status_code == 200
+    assert "SmartLedger is stopped" in stop_response.json()["reply"]
+
+    expense_response = client.post(
+        "/dev/message",
+        json={"whatsapp_number": "+447123456789", "body": "Tesco \u00a332"},
+    )
+
+    assert expense_response.status_code == 200
+    assert "did not process" in expense_response.json()["reply"]
+    user = db_session.scalar(select(User).where(User.phone_number == "+447123456789"))
+    assert user is not None
+    assert user.processing_disabled is True
+    assert db_session.scalar(select(Transaction)) is None
+
+
+def test_help_includes_privacy_commands(client) -> None:
+    response = client.post(
+        "/dev/message",
+        json={"whatsapp_number": "+447123456789", "body": "help"},
+    )
+
+    assert response.status_code == 200
+    reply = response.json()["reply"]
+    assert "privacy" in reply
+    assert "export my data" in reply
+    assert "delete my data" in reply
+    assert "stop" in reply
+
+
 def test_dev_endpoint_disabled_outside_local_or_test() -> None:
     settings.environment = "production"
     production_app = create_app()

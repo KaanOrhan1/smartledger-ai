@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from dataclasses import dataclass
 from decimal import Decimal
 
 from sqlalchemy import select
@@ -12,8 +13,15 @@ from app.services.help_commands import ONBOARDING_MESSAGE, is_help_command
 from app.services.income_logging import IncomeDetector, log_income
 from app.services.spending_copilot import MessageIntent, QueryDetector, SpendingCopilot
 from app.services.transaction_corrections import TransactionCorrectionDetector, TransactionCorrectionService
+from app.services.user_controls import UserControlService, detect_user_control_command, stopped_user_reply
 
 logger = get_logger(__name__)
+
+
+@dataclass(frozen=True)
+class MessageHandlingResult:
+    reply: str
+    user_deleted: bool = False
 
 
 def process_text_message(
@@ -27,10 +35,12 @@ def process_text_message(
 ) -> str:
     user = get_or_create_user(db, normalize_whatsapp_number(whatsapp_number))
     store_inbound_message(db, user, body, provider=provider, provider_message_sid=provider_message_sid)
+    db.flush()
 
-    reply = reply_to_text_message(db, user, body, parser, reference_time=reference_time)
-    store_outbound_message(db, user, reply, provider=provider)
-    return reply
+    result = handle_text_message(db, user, body, parser, reference_time=reference_time)
+    if not result.user_deleted:
+        store_outbound_message(db, user, result.reply, provider=provider)
+    return result.reply
 
 
 def reply_to_text_message(
@@ -40,25 +50,43 @@ def reply_to_text_message(
     parser: ExpenseParser,
     reference_time: datetime | None = None,
 ) -> str:
+    return handle_text_message(db, user, body, parser, reference_time=reference_time).reply
+
+
+def handle_text_message(
+    db: Session,
+    user: User,
+    body: str,
+    parser: ExpenseParser,
+    reference_time: datetime | None = None,
+) -> MessageHandlingResult:
+    control_command = detect_user_control_command(body)
+    if control_command:
+        reply, user_deleted = UserControlService().handle(db, user, control_command)
+        return MessageHandlingResult(reply=reply, user_deleted=user_deleted)
+
     if is_help_command(body):
-        return ONBOARDING_MESSAGE
+        return MessageHandlingResult(reply=ONBOARDING_MESSAGE)
+
+    if user.processing_disabled:
+        return MessageHandlingResult(reply=stopped_user_reply())
 
     now = reference_time or datetime.now(UTC)
     correction = TransactionCorrectionDetector().detect(body)
     if correction:
-        return TransactionCorrectionService().apply(db, user, correction, reference_time=now)
+        return MessageHandlingResult(reply=TransactionCorrectionService().apply(db, user, correction, reference_time=now))
 
     income = IncomeDetector().parse(body, reference_time=now)
     if income:
-        return log_income(db, user, income)
+        return MessageHandlingResult(reply=log_income(db, user, income))
 
     detector = QueryDetector()
     question = detector.parse_question(body)
     if question and detector.detect(body) == MessageIntent.SPENDING_QUESTION:
-        return SpendingCopilot().answer(db, user, question, reference_time=now)
+        return MessageHandlingResult(reply=SpendingCopilot().answer(db, user, question, reference_time=now))
 
     parsed = parser.parse(body, reference_time=now)
-    return handle_parsed_expense(db, user, body, parsed)
+    return MessageHandlingResult(reply=handle_parsed_expense(db, user, body, parsed))
 
 
 def get_or_create_user(db: Session, phone_number: str) -> User:

@@ -140,19 +140,36 @@ Users can send:
 - `help`
 - `examples`
 
-The bot returns short guidance on logging expenses, asking spending questions, and correcting mistakes. These commands create the user if needed, store inbound/outbound `chat_messages`, and never create transactions.
+The bot returns short guidance on logging expenses, asking spending questions, correcting mistakes, and privacy controls. These commands create the user if needed, store inbound/outbound `chat_messages`, and never create transactions.
+
+## Privacy And User Controls
+
+Users can send:
+
+- `privacy`
+- `export my data`
+- `delete my data`
+- `stop`
+
+`privacy` explains what SmartLedger stores, whether Gemini extraction is enabled, and how to delete data. `export my data` returns a concise structured summary of the user's profile, income records, expenses, and recent messages.
+
+`delete my data` requires confirmation. The user must send `delete my data` twice; on confirmation, their profile, messages, income, and expenses are deleted.
+
+`stop` disables future expense, income, and spending-question processing for that user while still allowing help, privacy, export, and deletion commands.
 
 ## Message Handling
 
 Incoming text uses one shared backend flow for Twilio and `/dev/message`:
 
-1. help/onboarding commands
-2. transaction corrections
-3. income logging
-4. Spending Copilot questions
-5. expense parsing and logging
+1. privacy/user-control commands
+2. help/onboarding commands
+3. stopped-user guard
+4. transaction corrections
+5. income logging
+6. Spending Copilot questions
+7. expense parsing and logging
 
-Every normal inbound message and outbound reply is stored in `chat_messages`.
+Every normal inbound message and outbound reply is stored in `chat_messages`. Confirmed data deletion removes the user's stored messages along with the rest of their data.
 
 ## Expense Parsing
 
@@ -253,4 +270,4 @@ pip install -e ".[dev]"
 pytest
 ```
 
-The tests cover rule-based parsing, Gemini fallback, Twilio webhooks, Spending Copilot, transaction corrections, onboarding/help commands, and local dev endpoints.
+The tests cover rule-based parsing, Gemini fallback, Twilio webhooks, Spending Copilot, transaction corrections, onboarding/help commands, privacy/user-control commands, and local dev endpoints.

@@ -15,7 +15,7 @@ from app.core.logging import get_logger, mask_phone
 from app.db.session import get_db
 from app.models import ChatMessage
 from app.services.expense_parser import ExpenseParser, get_expense_parser
-from app.services.message_handler import get_or_create_user, normalize_whatsapp_number, reply_to_text_message, store_inbound_message, store_outbound_message
+from app.services.message_handler import get_or_create_user, handle_text_message, normalize_whatsapp_number, store_inbound_message, store_outbound_message
 
 router = APIRouter(prefix="/webhooks/twilio", tags=["twilio"])
 
@@ -66,10 +66,14 @@ async def receive_whatsapp_message(
 
     if message.num_media > 0:
         reply = MEDIA_UNSUPPORTED_REPLY
+        user_deleted = False
     else:
-        reply = reply_to_text_message(db, user, message.body, parser)
+        result = handle_text_message(db, user, message.body, parser)
+        reply = result.reply
+        user_deleted = result.user_deleted
 
-    store_outbound_message(db, user, reply, provider="twilio")
+    if not user_deleted:
+        store_outbound_message(db, user, reply, provider="twilio")
     db.commit()
 
     return _twiml(reply)
