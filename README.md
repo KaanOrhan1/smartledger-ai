@@ -4,6 +4,62 @@ SmartLedger AI is a focused backend MVP for logging expenses from WhatsApp messa
 
 No mobile app, dashboard, frontend, voice, image, vector search, payments, budget, or email forwarding is included.
 
+Health endpoint:
+
+https://smartledger-ai-production-8737.up.railway.app/health
+
+## 🚀 Live Deployment
+
+SmartLedger AI is deployed on Railway and accessible through a Twilio WhatsApp Sandbox integration.
+
+### Production Stack
+
+* FastAPI backend
+* PostgreSQL database
+* Railway deployment
+* Twilio WhatsApp Sandbox integration
+* Alembic database migrations
+* Gemini-powered expense extraction with rule-based fallback
+
+### Verified Features
+
+* WhatsApp expense logging
+* Income tracking
+* Spending Copilot queries
+* Privacy controls
+* Data export
+* Data deletion
+* Transaction corrections
+
+### Live Demo
+
+Example WhatsApp messages:
+
+```text
+Coffee GBP 4
+Tesco GBP 32
+Salary GBP 2400
+How much did I spend this month?
+What was my biggest category?
+privacy
+export my data
+```
+
+### Infrastructure Verification
+
+The production deployment has been verified end-to-end:
+
+* WhatsApp → Twilio Sandbox
+* Twilio → Railway Webhook
+* Railway → FastAPI
+* FastAPI → PostgreSQL
+* PostgreSQL → User Response
+  
+Current deployment uses Twilio WhatsApp Sandbox for testing and demonstration purposes.
+
+Webhook requests successfully return HTTP 200 responses and persist user data in PostgreSQL.
+
+
 ## Stack
 
 - Python
@@ -269,5 +325,12 @@ Money is stored as `NUMERIC(12, 2)`. Parser confidence is stored as `NUMERIC(4, 
 pip install -e ".[dev]"
 pytest
 ```
+## Status
+
+✅ Production deployment verified  
+✅ PostgreSQL connected  
+✅ Railway deployment active  
+✅ Twilio WhatsApp Sandbox connected  
+✅ End-to-end message processing working
 
 The tests cover rule-based parsing, Gemini fallback, Twilio webhooks, Spending Copilot, transaction corrections, onboarding/help commands, privacy/user-control commands, and local dev endpoints.
