@@ -1,5 +1,23 @@
 # SmartLedger AI
 
+SmartLedger AI is a WhatsApp-based personal finance assistant that allows users to log expenses and income through natural language messages and receive instant spending insights.
+
+Built as a production-ready backend MVP, the system integrates WhatsApp (Twilio), FastAPI, PostgreSQL, Docker, and Gemini AI to provide automated expense tracking, spending analytics, transaction corrections, and privacy controls.
+
+### Key Features
+
+* Log expenses and income through WhatsApp messages
+* AI-powered expense extraction with Gemini and rule-based fallback
+* Spending Copilot with SQL-based financial insights
+* Transaction correction and undo functionality
+* Privacy controls, data export, and account deletion
+* Automated test suite with end-to-end validation
+* Production deployment on Railway with PostgreSQL
+
+### Tech Stack
+
+FastAPI • PostgreSQL • SQLAlchemy • Docker • Twilio WhatsApp API • Gemini API • Alembic • Pytest • Railway
+
 SmartLedger AI is a focused backend MVP for logging expenses from WhatsApp messages via Twilio. It receives WhatsApp webhook messages, extracts expense details through an LLM-ready parser interface, stores users/messages/transactions in PostgreSQL, and returns Twilio-compatible responses.
 
 No mobile app, dashboard, frontend, voice, image, vector search, payments, budget, or email forwarding is included.
